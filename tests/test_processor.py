@@ -1,67 +1,75 @@
-from unittest.mock import MagicMock, patch
+"""Test the batch processing contract without a QGIS installation."""
+
+from pathlib import Path
+from unittest.mock import call
 
 import pytest
 
-from processor import Processor
 
+@pytest.mark.parametrize("show_results", [True, False])
+def test_clip_then_reproject_each_shp(params, gis, show_results):
+    params["show_results"] = show_results
+    feedback = gis["feedback"]
+    steps = gis["steps"].return_value
+    old_layer = gis["layers"]["roads_gsk2011"]
+    output = Path(params["output_folder"])
+    old_layer.source.return_value = str(output / "roads_gsk2011.gpkg") + "|layername=roads"
+    gis["project"].mapLayers.return_value = {"old": old_layer}
 
-def test_clip_and_reproject(mock_processing_run, mock_vector_layer, tmp_path):
-    layers = [
-        ("roads.shp", MagicMock()),
-        ("buildings.shp", MagicMock()),
-    ]
-    progress = MagicMock()
-    params = {"show_results": True}
-
-    with (
-        patch.object(
-            Processor,
-            "validate",
-            return_value=(mock_vector_layer, layers, MagicMock(), str(tmp_path)),
+    assert gis["processor"].process(params, feedback=feedback) == 2
+    assert output.is_dir()
+    gis["steps"].assert_called_once_with(5, feedback)
+    assert steps.setCurrentStep.call_args_list == [call(1), call(2), call(3), call(4)]
+    assert gis["run"].call_args_list == [
+        call(
+            "native:saveselectedfeatures",
+            {"INPUT": gis["boundary"], "OUTPUT": "TEMPORARY_OUTPUT"},
+            feedback=steps,
         ),
-        patch("processor.QgsVectorLayer", return_value=mock_vector_layer),
-        patch("processor.QgsProject") as project,
-    ):
-        project.instance().mapLayers.return_value = {}
-        result = Processor.process(params, progress)
-
-    assert result == 2
-    assert mock_processing_run.run.call_count == 5
-    progress.setValue.assert_called_with(100)
-
-    algorithms = [call.args[0] for call in mock_processing_run.run.call_args_list]
-    assert algorithms == [
-        "native:saveselectedfeatures",
-        "native:clip",
-        "native:reprojectlayer",
-        "native:clip",
-        "native:reprojectlayer",
+        *[
+            operation
+            for source, name in (("buildings.SHP", "buildings"), ("roads.shp", "roads"))
+            for operation in (
+                call(
+                    "native:clip",
+                    {
+                        "INPUT": gis["layers"][source],
+                        "OVERLAY": "native:saveselectedfeatures-output",
+                        "OUTPUT": "TEMPORARY_OUTPUT",
+                    },
+                    feedback=steps,
+                ),
+                call(
+                    "native:reprojectlayer",
+                    {
+                        "INPUT": "native:clip-output",
+                        "TARGET_CRS": gis["target_crs"],
+                        "OUTPUT": str(output / f"{name}_gsk2011.gpkg"),
+                    },
+                    feedback=steps,
+                ),
+            )
+        ],
     ]
+    gis["project"].removeMapLayers.assert_called_once_with(["old"])
+    assert gis["project"].addMapLayer.call_count == (2 if show_results else 0)
+    assert feedback.setProgress.call_args == call(100)
 
 
-def test_invalid_result(mock_processing_run, mock_vector_layer, tmp_path):
-    mock_vector_layer.isValid.return_value = False
-    layers = [("roads.shp", MagicMock())]
+def test_processing_failure_does_not_report_completion(params, gis):
+    gis["run"].side_effect = [{"OUTPUT": "selected"}, RuntimeError("clip failed")]
 
-    with (
-        patch.object(
-            Processor,
-            "validate",
-            return_value=(MagicMock(), layers, MagicMock(), str(tmp_path)),
-        ),
-        patch.object(Processor, "_remove_project_layers"),
-        patch("processor.QgsVectorLayer", return_value=mock_vector_layer),
-        pytest.raises(ValueError, match="Не удалось открыть результат"),
-    ):
-        Processor.process({"show_results": False})
+    with pytest.raises(RuntimeError, match="clip failed"):
+        gis["processor"].process(params)
+
+    gis["feedback"].setProgress.assert_not_called()
+    gis["project"].addMapLayer.assert_not_called()
 
 
-def test_remove_project_layers(tmp_path):
-    path = str(tmp_path / "result.gpkg")
-    layer = MagicMock()
-    layer.source.return_value = path
+def test_invalid_output_layer_is_reported(params, gis):
+    gis["layers"]["buildings_gsk2011"].isValid.return_value = False
 
-    with patch("processor.QgsProject") as project:
-        project.instance().mapLayers.return_value = {"layer1": layer}
-        Processor._remove_project_layers(path)
-        project.instance().removeMapLayers.assert_called_once_with(["layer1"])
+    with pytest.raises(RuntimeError, match="Не удалось открыть итоговый слой"):
+        gis["processor"].process(params)
+
+    gis["project"].addMapLayer.assert_not_called()

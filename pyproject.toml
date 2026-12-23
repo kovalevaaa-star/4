@@ -11,7 +11,14 @@ quote-style = "double"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
 
 [tool.coverage.run]
-source = ["processor"]
+source = ["."]
+omit = [
+    "*/__init__.py",
+    "*/help/*",
+    "*/resources.py",
+    "*/scripts/*",
+    "*/test/*",
+    "*/tests/*",
+]

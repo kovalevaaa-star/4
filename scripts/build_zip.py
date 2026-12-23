@@ -1,47 +1,51 @@
-"""Сборка установочного ZIP-архива плагина QGIS."""
+"""Build a QGIS-installable plugin archive from the repository root."""
 
+from configparser import ConfigParser
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-PLUGIN_DIR = Path(__file__).resolve().parents[1]
-BUILD_DIR = PLUGIN_DIR / "dist"
-
-INCLUDE = [
+PLUGIN_NAME = "clip_reproject"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+RUNTIME_FILES = (
     "__init__.py",
     "clip_reproject.py",
     "clip_reproject_dialog.py",
     "clip_reproject_dialog_base.ui",
-    "processor.py",
     "error_handling.py",
-    "metadata.txt",
     "icon.png",
-]
+    "metadata.txt",
+    "processor.py",
+    "validators.py",
+)
 
 
-def _read_version() -> str:
-    """Получает версию плагина из metadata.txt."""
-    metadata = (PLUGIN_DIR / "metadata.txt").read_text(encoding="utf-8")
-    for line in metadata.splitlines():
-        if line.startswith("version="):
-            return line.split("=", 1)[1].strip()
-    raise ValueError("Версия плагина не указана")
+def build() -> Path:
+    """Create the versioned ZIP and return its path.
 
+    Raises:
+        FileNotFoundError: A runtime file is missing.
+        ValueError: The plugin version cannot be used in an archive filename.
+    """
+    for name in RUNTIME_FILES:
+        if not (PROJECT_ROOT / name).is_file():
+            raise FileNotFoundError(PROJECT_ROOT / name)
 
-def build():
-    """Создаёт архив для установки плагина в QGIS."""
-    BUILD_DIR.mkdir(exist_ok=True)
-    version = _read_version()
-    archive = BUILD_DIR / f"clip_reproject-{version}.zip"
+    metadata = ConfigParser(interpolation=None)
+    metadata.read(PROJECT_ROOT / "metadata.txt", encoding="utf-8")
+    version = metadata["general"]["version"]
+    if not version or not all(part.isascii() and part.isdecimal() for part in version.split(".")):
+        raise ValueError(f"Invalid plugin version: {version!r}")
 
-    with ZipFile(archive, "w", ZIP_DEFLATED) as zf:
-        for name in INCLUDE:
-            zf.write(PLUGIN_DIR / name, f"clip_reproject/{name}")
-
-        for qm in sorted((PLUGIN_DIR / "i18n").glob("*.qm")):
-            zf.write(qm, f"clip_reproject/i18n/{qm.name}")
-
-    print(f"Собран: {archive.name} ({archive.stat().st_size / 1024:.1f} КБ)")
+    destination = PROJECT_ROOT / "dist" / f"{PLUGIN_NAME}-{version}.zip"
+    destination.parent.mkdir(exist_ok=True)
+    files = [PROJECT_ROOT / name for name in RUNTIME_FILES]
+    files.extend(sorted((PROJECT_ROOT / "i18n").glob("*.qm")))
+    with ZipFile(destination, "w", ZIP_DEFLATED) as archive:
+        for path in files:
+            relative_path = path.relative_to(PROJECT_ROOT).as_posix()
+            archive.write(path, f"{PLUGIN_NAME}/{relative_path}")
+    return destination
 
 
 if __name__ == "__main__":
-    build()
+    print(build())
