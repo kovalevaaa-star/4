@@ -24,10 +24,10 @@
 
 import os
 
-from qgis.core import QgsSettings
-from qgis.PyQt.QtCore import QCoreApplication, QLocale, Qt, QTranslator
+from qgis.core import QgsProcessingFeedback, QgsSettings
+from qgis.PyQt.QtCore import QCoreApplication, QEventLoop, QLocale, QTranslator
 from qgis.PyQt.QtGui import QIcon
-from qgis.PyQt.QtWidgets import QAction, QMessageBox, QProgressDialog
+from qgis.PyQt.QtWidgets import QAction, QMessageBox, QProgressBar
 
 from .clip_reproject_dialog import ClipReprojectDialog
 from .error_handling import execute_with_feedback
@@ -184,26 +184,27 @@ class ClipReproject:
         if not self.dlg.exec_():
             return
 
-        params = self.dlg.parameters()
-        progress = QProgressDialog("Обработка слоёв…", "", 0, 100, self.iface.mainWindow())
-        progress.setWindowTitle("Clip Reproject")
-        progress.setCancelButton(None)
-        progress.setWindowModality(Qt.WindowModal)
-        progress.setMinimumDuration(0)
-        progress.setAutoClose(False)
-        progress.setAutoReset(False)
+        feedback = QgsProcessingFeedback()
+        message_bar = self.iface.messageBar()
+        message = message_bar.createMessage("Clip Reproject", "Обработка слоёв")
+        progress = QProgressBar(message)
+        progress.setRange(0, 100)
         progress.setValue(0)
-        progress.show()
+        message.layout().addWidget(progress)
+
+        def update_progress(value):
+            progress.setValue(int(value))
+            QCoreApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+
+        feedback.progressChanged.connect(update_progress)
+        message_bar.pushWidget(message)
         try:
+            update_progress(0)
             processed_count = execute_with_feedback(
-                self.dlg, lambda p: Processor.process(p, progress), params
+                self.dlg, Processor.process, self.dlg.parameters(), feedback=feedback
             )
         finally:
-            progress.close()
-        if processed_count is None:
-            return
+            message_bar.popWidget(message)
 
-        if processed_count == 0:
-            QMessageBox.warning(self.dlg, "Готово", "В выбранной папке не найдено SHP-файлов.")
-        else:
+        if processed_count is not None:
             QMessageBox.information(self.dlg, "Готово", f"Обработано слоёв: {processed_count}")

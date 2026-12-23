@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Dialog and live input validation."""
+"""Dialog and input validation for the Clip Reproject QGIS plugin."""
 
 import os
+import traceback
 
+from qgis.core import Qgis
 from qgis.PyQt import QtWidgets, uic
-from qgis.PyQt.QtCore import QTimer
-from qgis.PyQt.QtGui import QIntValidator
 
-from .error_handling import log_message
+from .error_handling import execute_with_feedback, log_message
 from .processor import Processor
+from .validators import InputValidationError
 
 FORM_CLASS, _ = uic.loadUiType(
     os.path.join(os.path.dirname(__file__), "clip_reproject_dialog_base.ui"),
@@ -18,26 +19,28 @@ FORM_CLASS, _ = uic.loadUiType(
 
 
 class ClipReprojectDialog(QtWidgets.QDialog, FORM_CLASS):
-    """Диалог выбора параметров геообработки."""
+    """Dialog that checks user input before accepting the form."""
 
     def __init__(self, parent=None):
-        """Инициализирует интерфейс и проверку входных данных."""
+        """Set up the dialog and connect input changes to validation.
+
+        Args:
+            parent: Optional parent Qt widget.
+        """
         super().__init__(parent)
         self.setupUi(self)
-        self.epsg_code.setValidator(QIntValidator(1, 2147483647, self))
-        self.ok_button = self.button_box.button(QtWidgets.QDialogButtonBox.Ok)
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.setInterval(350)
-        self.timer.timeout.connect(self.refresh_validation)
         for widget in (self.osm_path, self.adm_shp, self.result_path):
-            widget.fileChanged.connect(self.schedule_validation)
+            widget.fileChanged.connect(self.update_validation)
         for widget in (self.field_name, self.field_value, self.epsg_code):
-            widget.textChanged.connect(self.schedule_validation)
-        self.refresh_validation()
+            widget.textChanged.connect(self.update_validation)
+        self.update_validation()
 
     def parameters(self):
-        """Возвращает словарь параметров, введённых пользователем."""
+        """Read the processing options from the form.
+
+        Returns:
+            A dictionary with normalized input text and the map display flag.
+        """
         return {
             "osm_folder": self.osm_path.filePath().strip(),
             "adm_file": self.adm_shp.filePath().strip(),
@@ -48,38 +51,40 @@ class ClipReprojectDialog(QtWidgets.QDialog, FORM_CLASS):
             "show_results": self.show_results.isChecked(),
         }
 
-    def schedule_validation(self, *_):
-        """Запускает отложенную проверку параметров."""
-        self.ok_button.setEnabled(False)
-        self.validation_status.setText("Проверка данных…")
-        self.timer.start()
-
     def validate_inputs(self):
-        """Проверяет входные данные и возвращает текст ошибки."""
+        """Validate the current values for display in the form.
+
+        Returns:
+            The first error message, or an empty string for valid input.
+        """
         try:
             Processor.validate(self.parameters())
-        except ValueError as error:
+        except InputValidationError as error:
             return str(error)
         except Exception:
-            import traceback
-
-            log_message(traceback.format_exc())
-            return "Ошибка проверки данных. См. журнал Clip Reproject."
+            log_message(traceback.format_exc(), Qgis.Critical)
+            return "Не удалось проверить данные. Подробности в журнале Clip Reproject."
         return ""
 
-    def refresh_validation(self):
-        """Обновляет статус проверки и доступность кнопки OK."""
+    def update_validation(self):
+        """Show the current issue and enable OK only for valid input."""
         error = self.validate_inputs()
-        self.ok_button.setEnabled(not error)
-        self.validation_status.setText(error or "Данные проверены. Можно начать обработку.")
-        return not error
-
-    def showEvent(self, event):
-        """Проверяет параметры при открытии диалогового окна."""
-        super().showEvent(event)
-        self.refresh_validation()
+        self.validation_message.setText(error)
+        self.button_box.button(QtWidgets.QDialogButtonBox.StandardButton.Ok).setEnabled(not error)
 
     def accept(self):
-        """Подтверждает ввод при успешной проверке данных."""
-        if self.refresh_validation():
+        """Recheck the values and close the dialog only when they are valid."""
+        validated = execute_with_feedback(self, Processor.validate, self.parameters(), report=False)
+        if validated is not None:
             super().accept()
+        else:
+            self.update_validation()
+
+    def showEvent(self, event):
+        """Revalidate input paths when the form becomes visible.
+
+        Args:
+            event: Qt show event.
+        """
+        super().showEvent(event)
+        self.update_validation()
